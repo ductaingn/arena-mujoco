@@ -10,6 +10,7 @@ import mujoco
 import numpy as np
 
 from .controller import Pose, q_from_euler, q_rotate
+from .cutaway import Cutaway, Extent, park_in_scene
 
 if TYPE_CHECKING:
     from arena_mujoco.lights import Lighting
@@ -57,6 +58,12 @@ def _focus(pose: Pose) -> float:
     return -pose.position[2] / forward[2]
 
 
+def extent_of(pose: Pose, lens: Lens, aspect: float) -> Extent:
+    """Half extents of the picture lens takes from pose over a width / height aspect."""
+    half_width = math.tan(lens.hfov / 2.0) * (_focus(pose) if lens.orthographic else 1.0)
+    return Extent(half_width, half_width / aspect, lens.orthographic)
+
+
 def aim(scene: mujoco.MjvScene, model: mujoco.MjModel, pose: Pose, lens: Lens, aspect: float) -> None:
     """Put both eyes of scene at pose with the lens' horizontal field of view over a width / height aspect."""
     forward = q_rotate(pose.orientation, (1.0, 0.0, 0.0))
@@ -76,8 +83,8 @@ def aim(scene: mujoco.MjvScene, model: mujoco.MjModel, pose: Pose, lens: Lens, a
         eye.frustum_far = model.vis.map.zfar * model.stat.extent
 
 
-def render(renderer: mujoco.Renderer, data: mujoco.MjData, pose: Pose, lens: Lens, option: mujoco.MjvOption, lighting: Lighting | None = None) -> np.ndarray:
-    """rgb8 frame (height, width, 3) of data seen from pose, under lighting when given."""
+def render(renderer: mujoco.Renderer, data: mujoco.MjData, pose: Pose, lens: Lens, option: mujoco.MjvOption, lighting: Lighting | None = None, cutaway: Cutaway | None = None) -> np.ndarray:
+    """rgb8 frame (height, width, 3) of data seen from pose, under lighting and without the walls of cutaway when given."""
     camera = mujoco.MjvCamera()
     camera.type = mujoco.mjtCamera.mjCAMERA_FREE
     camera.distance = 1.0
@@ -86,7 +93,10 @@ def render(renderer: mujoco.Renderer, data: mujoco.MjData, pose: Pose, lens: Len
     if lighting is not None:
         lighting.glow(renderer.model)
     renderer.update_scene(data, camera=camera, scene_option=option)
-    aim(renderer.scene, renderer.model, pose, lens, renderer.width / renderer.height)
+    aspect = renderer.width / renderer.height
+    if cutaway is not None:
+        park_in_scene(renderer.scene, cutaway.hidden(renderer.model, data, pose, extent_of(pose, lens, aspect)))
+    aim(renderer.scene, renderer.model, pose, lens, aspect)
     if lighting is not None:
         lighting.shade(renderer.scene, pose.position)
     return renderer.render()

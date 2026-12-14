@@ -300,11 +300,12 @@ When the display renders GL in software (llvmpipe under xrdp, VNC or `ssh -X`) a
 
 ## Viewport camera
 
-The server advertises the viewport contract `arena cam` drives on every sim, under `/arena/viewport` (`viewport/surface.py`): `set_view`, `set_reference_frame`, `set_projection` and `capture` services, the `cmd_view` keyframe stream and the `camera_pose` topic (10 Hz, `map` frame). It is a free camera over env 0 with poses in body axes (forward +X, up +Z), driven by the same drive model as the Isaac backend (`viewport/controller.py`).
+The server advertises the viewport contract `arena cam` drives on every sim, under `/arena/viewport` (`viewport/surface.py`): `set_view`, `set_reference_frame`, `set_projection`, `set_cutaway` and `capture` services, the `cmd_view` keyframe stream and the `camera_pose` topic (10 Hz, `map` frame). It is a free camera over env 0 with poses in body axes (forward +X, up +Z), driven by the same drive model as the Isaac backend (`viewport/controller.py`).
 
 - **Capture** renders offscreen at 1920x1080 (`viewport.resolution:=WxH` sets it) at the exact requested pose, roll and horizontal field of view included, so `arena cam ... --sim --record` also works with `headless:=True`. A request with `min_sim_time` is answered once the sim clock reaches it (15 s wall at most), which is what `--lockstep` takes rely on. Ceilings are hidden, as in the viewer.
 - **Viewer.** While the passive viewer is open its free camera follows the driven pose, without roll and with the viewer's own lens. Moving the viewer camera by hand hands the view back and releases a tracked entity.
 - **Tracked entities** resolve as a body of env 0 by its ROS name first (`env_0/jackal/base_link` is the body `env_0_jackal_base_link`), else as a TF frame against `map`. The TF listener is created on the first entity that is not a body.
+- **Wall cutaway** (`set_cutaway`, `viewport/cutaway.py`) hides the first `depth` walls between the camera and the floor, picked by `viewport_cutaway.hidden_walls` from the boxes of the wall bodies (`Walls/wall_<n>_<i>` and `Walls/wall_<n>_obj_<i>` are one wall, a door leaf or cabin panel spawned with `Prim.in_wall` is one of its own). Captures move the geoms out of sight in the updated scene. The viewer draws its own copy of the model, so when its walls change the sim thread puts them in geom group 5, hidden in the viewer, waits for one full sync and restores their groups before anything else reads the model. The data and the model the sensors and the physics see never change.
 - **Orthographic** projection keeps the horizontal field of view's width at the ground plane (10 m ahead when the view never meets the ground).
 
 ## Debugging

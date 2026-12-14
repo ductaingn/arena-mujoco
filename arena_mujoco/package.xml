@@ -21,6 +21,7 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>tf2_msgs</exec_depend>
   <exec_depend>viewport_control_msgs</exec_depend>
+  <exec_depend>viewport_cutaway</exec_depend>
   <exec_depend>arena_mujoco_msgs</exec_depend>
   <exec_depend>arena_assets</exec_depend>
   <exec_depend>arena_people_msgs</exec_depend>

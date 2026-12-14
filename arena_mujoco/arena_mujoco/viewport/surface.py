@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import time
 from typing import TYPE_CHECKING
 
 import geometry_msgs.msg
 import mujoco
+import numpy as np
 import rclpy.task
 import rclpy.time
 import sensor_msgs.msg
@@ -14,7 +16,7 @@ import tf2_ros
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from viewport_control_msgs.msg import ViewportView
-from viewport_control_msgs.srv import ViewportCapture, ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
+from viewport_control_msgs.srv import ViewportCapture, ViewportSetCutaway, ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
 
 from arena_mujoco.lights import lighting
 from arena_mujoco.odom import frame_map_offset
@@ -25,6 +27,7 @@ from arena_mujoco.stamp import make_stamp
 
 from .camera import Lens, orbit_of, pose_of, render
 from .controller import Keyframe, Pose, ViewportController
+from .cutaway import Cutaway, Extent
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -39,6 +42,8 @@ POSE_FRAME = 'map'
 CAPTURE_TIMEOUT_S = 15.0
 
 _POSE_PERIOD_S = 0.1
+_MAX_DEPTH = 2**31 - 1
+_VIEWER_ASPECT = 16.0 / 9.0
 _START = pose_of((0.0, 0.0, 0.0), 10.0, 90.0, -45.0)
 
 STREAM_QOS = QoSProfile(depth=64, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
@@ -62,6 +67,8 @@ class Viewport:
         self._controller = ViewportController()
         self._pose = _START
         self._lens = Lens()
+        self._cutaway = Cutaway()
+        self._viewer_cutaway = Cutaway()
         self._option = mujoco.MjvOption()
         self._option.geomgroup[CEILING_GROUP] = 0
         self._mirrored: tuple[tuple[float, float, float], float, float] | None = None
@@ -74,6 +81,7 @@ class Viewport:
         node.create_service(ViewportSetView, f'{NAMESPACE}/set_view', self._cb_set_view)
         node.create_service(ViewportSetReferenceFrame, f'{NAMESPACE}/set_reference_frame', self._cb_set_reference_frame)
         node.create_service(ViewportSetProjection, f'{NAMESPACE}/set_projection', self._cb_set_projection)
+        node.create_service(ViewportSetCutaway, f'{NAMESPACE}/set_cutaway', self._cb_set_cutaway)
         node.create_service(ViewportCapture, f'{NAMESPACE}/capture', self._cb_capture, callback_group=MutuallyExclusiveCallbackGroup())  # pyright: ignore[reportArgumentType]
         node.create_subscription(ViewportView, f'{NAMESPACE}/cmd_view', self._cb_cmd_view, STREAM_QOS)
         self._pose_pub = node.create_publisher(geometry_msgs.msg.PoseStamped, f'{NAMESPACE}/camera_pose', 10)
@@ -105,6 +113,22 @@ class Viewport:
         response.message = 'ok' if response.success else "projection must be 'perspective' or 'orthographic'"
         return response
 
+    def _cb_set_cutaway(self, request: ViewportSetCutaway.Request, response: ViewportSetCutaway.Response) -> ViewportSetCutaway.Response:
+        self._cutaway.depth = self._viewer_cutaway.depth = min(int(request.depth), _MAX_DEPTH)
+        response.success = True
+        response.message = 'ok'
+        return response
+
+    def hidden_in_viewer(self, model: mujoco.MjModel, data: mujoco.MjData) -> np.ndarray:
+        """Ids of the geoms the viewer's camera sees through."""
+        viewer = self._viewer()
+        if viewer is None:
+            return np.zeros(0, dtype=int)
+        window = viewer.viewport
+        aspect = window.width / window.height if window is not None and window.height > 0 else _VIEWER_ASPECT
+        half_height = math.tan(math.radians(model.vis.global_.fovy) / 2.0)
+        return self._viewer_cutaway.hidden(model, data, self._pose, Extent(half_height * aspect, half_height))
+
     def _cb_cmd_view(self, msg: ViewportView) -> None:
         keyframe = Keyframe(
             time=rclpy.time.Time.from_msg(msg.target_time).nanoseconds * 1e-9,
@@ -135,7 +159,7 @@ class Viewport:
             response.success = False
             response.message = 'no offscreen renderer for the viewport'
             return response
-        pixels = render(renderer, data, self._pose, self._lens, self._option, lighting(self._env_id))
+        pixels = render(renderer, data, self._pose, self._lens, self._option, lighting(self._env_id), self._cutaway)
         image = sensor_msgs.msg.Image()
         image.header.stamp = make_stamp(self._store.time)
         image.header.frame_id = POSE_FRAME

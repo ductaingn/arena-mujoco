@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import mujoco
 from arena_mujoco_msgs.msg import Prim
 from arena_mujoco_msgs.srv import SpawnPrims
 
 from arena_mujoco import hooks
 from arena_mujoco.context import get_scene_store
 from arena_mujoco.mesh_mat import add_box_body, add_mesh_body, ensure_material, prepare_hulls
-from arena_mujoco.scene import RejectedBodies
+from arena_mujoco.scene import IN_WALL, RejectedBodies
 
 from .utils import Service
 
@@ -24,14 +25,19 @@ def _add_prim(env_id: int, prim: Prim) -> bool:
     velocity = (prim.velocity.x, prim.velocity.y, prim.velocity.z)
     moving = None if prim.is_static else velocity
     mesh_path = prim.mesh_path.strip()
-    try:
+
+    def build(spec: mujoco.MjSpec) -> mujoco.MjsBody:
         if mesh_path:
             visuals = [(visual.name, visual.mesh_path) for visual in prim.visuals]
-            store.add_body(env_id, lambda spec: add_mesh_body(spec, cache, prim.name, pos, quat, mesh_path, scale, visuals), moving, comb=prim.comb)
-        elif prim.material.name or prim.material.path:
-            store.add_body(env_id, lambda spec: add_box_body(spec, prim.name, pos, quat, scale, ensure_material(spec, cache, prim.material)), moving, comb=prim.comb)
-        else:
-            store.add_body(env_id, lambda spec: add_box_body(spec, prim.name, pos, quat, scale), moving, comb=prim.comb)
+            return add_mesh_body(spec, cache, prim.name, pos, quat, mesh_path, scale, visuals)
+        material = ensure_material(spec, cache, prim.material) if prim.material.name or prim.material.path else None
+        body = add_box_body(spec, prim.name, pos, quat, scale, material)
+        if prim.in_wall:
+            body.userdata = IN_WALL
+        return body
+
+    try:
+        store.add_body(env_id, build, moving, comb=prim.comb)
     except Exception as exc:  # noqa: BLE001 - one unreadable asset must not fail the batch
         hooks.get_node().get_logger().warning(f'prim {prim.name!r} not spawned: {exc!r}')
         return False
