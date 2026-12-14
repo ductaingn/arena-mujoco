@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING
 import mujoco
 import numpy as np
 from arena_robots.Sensor import SensorType
-from geometry_msgs.msg import Vector3
-from ros_gz_interfaces.msg import Contact, Contacts, Entity
-from std_msgs.msg import Header
+from geometry_msgs.msg import Vector3, Wrench
+from ros_gz_interfaces.msg import Contact, Contacts, Entity, JointWrench
+from std_msgs.msg import Header, String, UInt32
 
 from arena_mujoco.context import get_scene_store
 from arena_mujoco.sensors.core import SensorPublisher, register_sensor
@@ -24,13 +24,21 @@ if TYPE_CHECKING:
 _DEFAULT_RATE_HZ = 50.0
 
 
+def welded_bodies(model: mujoco.MjModel, body_id: int) -> list[int]:
+    """body_id and every descendant joined to it through fixed joints only, the bodies Gazebo lumps into one link."""
+    welded = [body_id]
+    for parent in welded:
+        welded.extend(int(child) for child in np.flatnonzero((model.body_parentid == parent) & (model.body_jntnum == 0)) if child != parent)
+    return welded
+
+
 def outside_contacts(model: mujoco.MjModel, data: mujoco.MjData, body_id: int) -> np.ndarray:
-    """Rows (contact index, geom of body_id, other geom) for every penetrating contact with a geom outside body_id's kinematic tree."""
+    """Rows (contact index, geom of the link, other geom) for every penetrating contact of body_id's welded bodies with a geom outside its kinematic tree."""
     if data.ncon == 0:
         return np.empty((0, 3), dtype=int)
     geoms = data.contact.geom
     bodies = model.geom_bodyid[geoms]
-    own = bodies == body_id
+    own = np.isin(bodies, welded_bodies(model, body_id))
     outside = model.body_rootid[bodies] != model.body_rootid[body_id]
     touching = data.contact.dist <= 0.0
     first = np.flatnonzero(own[:, 0] & outside[:, 1] & touching)
@@ -44,23 +52,52 @@ def _entity(model: mujoco.MjModel, geom: int) -> Entity:
 
 
 def contacts_message(model: mujoco.MjModel, data: mujoco.MjData, body_id: int, header: Header) -> Contacts:
-    """One Contact per touching geom pair: world positions, normals pointing into body_id's geom, penetration depths."""
+    """One Contact per touching geom pair, with world positions, normals into body_id, depths and paired world-frame wrenches."""
     pairs: dict[tuple[int, int], Contact] = {}
     for index, own, other in outside_contacts(model, data, body_id).tolist():
         contact = pairs.get((own, other))
         if contact is None:
             contact = pairs[(own, other)] = Contact(collision1=_entity(model, own), collision2=_entity(model, other))
         x, y, z = data.contact.pos[index].tolist()
-        normal = data.contact.frame[index, :3] * (-1.0 if data.contact.geom[index, 0] == own else 1.0)
+        own_is_geom0 = data.contact.geom[index, 0] == own
+        sign = -1.0 if own_is_geom0 else 1.0
+        frame = data.contact.frame[index].reshape(3, 3)
+        normal = frame[0] * sign
         contact.positions.append(Vector3(x=x, y=y, z=z))  # pyright: ignore[reportAttributeAccessIssue]
         contact.normals.append(Vector3(x=float(normal[0]), y=float(normal[1]), z=float(normal[2])))  # pyright: ignore[reportAttributeAccessIssue]
         contact.depths.append(float(-data.contact.dist[index]))
+        local_wrench = np.zeros(6)
+        mujoco.mj_contactForce(model, data, index, local_wrench)
+        world_wrench = frame.T @ local_wrench[:3]
+        world_torque = frame.T @ local_wrench[3:]
+        body1_id = int(model.geom_bodyid[own])
+        body2_id = int(model.geom_bodyid[other])
+        body1_name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, body1_id) or ''
+        body2_name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, body2_id) or ''
+        force = sign * world_wrench
+        torque = sign * world_torque
+        joint_wrench = JointWrench(
+            header=header,
+            body_1_name=String(data=body1_name),
+            body_1_id=UInt32(data=body1_id),
+            body_2_name=String(data=body2_name),
+            body_2_id=UInt32(data=body2_id),
+            body_1_wrench=Wrench(
+                force=Vector3(x=float(force[0]), y=float(force[1]), z=float(force[2])),
+                torque=Vector3(x=float(torque[0]), y=float(torque[1]), z=float(torque[2])),
+            ),
+            body_2_wrench=Wrench(
+                force=Vector3(x=float(-force[0]), y=float(-force[1]), z=float(-force[2])),
+                torque=Vector3(x=float(-torque[0]), y=float(-torque[1]), z=float(-torque[2])),
+            ),
+        )
+        contact.wrenches.append(joint_wrench)  # pyright: ignore[reportAttributeAccessIssue]
     return Contacts(header=header, contacts=list(pairs.values()))
 
 
 @register_sensor(SensorType.CONTACT)
 class ContactPublisher(SensorPublisher):
-    """Publishes the contacts between the sensor frame's link and anything but its own robot, an empty list while it touches nothing."""
+    """Publishes the contacts between the sensor frame's link (with the bodies welded to it) and anything but its own robot, an empty list while it touches nothing."""
 
     def __init__(
         self,
