@@ -13,3 +13,5 @@ geometry_msgs/Vector3 velocity
 bool is_static true
 # static box moving boxes pass through, an escalator comb plate
 bool comb
+# a door leaf or cabin panel, hidden like a wall by a viewport cutaway
+bool in_wall

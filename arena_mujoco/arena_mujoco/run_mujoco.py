@@ -29,6 +29,7 @@ from arena_mujoco.scene_node import SceneNode
 from arena_mujoco.services.SpawnCeilings import CEILING_GROUP  # noqa: E402
 from arena_mujoco.services.utils import SERVICE_QOS  # noqa: E402
 from arena_mujoco.stamp import make_stamp
+from arena_mujoco.viewport.cutaway import HIDDEN_GROUP, grouped
 from arena_mujoco.viewport.surface import Viewport  # noqa: E402
 
 try:
@@ -37,6 +38,7 @@ except Exception:  # noqa: BLE001 - a missing GL stack must not break headless r
     _mj_viewer = None
 
 _VIEWER_PERIOD_S = 1.0 / 30.0
+_VIEWER_COPY_TIMEOUT_S = 5.0
 
 _VIEWER_ENV = 0
 _VIEWER_ELEVATION_DEG = -50.0
@@ -80,8 +82,8 @@ class MujocoController(SceneNode):
         self._headless = headless or _mj_viewer is None
         self._viewer = None
         self._viewer_loaded: tuple[mujoco.MjModel, mujoco.MjData] | None = None
-        self._viewer_frame: tuple[mujoco.MjModel, mujoco.MjData, int] | None = None
-        self._viewer_edits = 0
+        self._viewer_frame: tuple[mujoco.MjModel, mujoco.MjData, tuple[int, bytes]] | None = None
+        self._viewer_edits = (0, b'')
         self._viewer_view: tuple[tuple[float, ...], float] | None = None
         self._viewer_idle = threading.Event()
         self._viewer_due = 0.0
@@ -215,8 +217,9 @@ class MujocoController(SceneNode):
                 self._headless = True
                 return
             self._viewer.opt.geomgroup[CEILING_GROUP] = 0
+            self._viewer.opt.geomgroup[HIDDEN_GROUP] = 0
             self._viewer_loaded = frame
-            self._viewer_frame = (*frame, self._scene_store.model_edits(_VIEWER_ENV))
+            self._viewer_frame = (*frame, (self._scene_store.model_edits(_VIEWER_ENV), b''))
             self._viewer_edits = self._viewer_frame[2]
             self._viewer_idle.set()
             self._viewer_thread = threading.Thread(target=self._draw_frames, name='mj_viewer', daemon=True)
@@ -233,9 +236,16 @@ class MujocoController(SceneNode):
         assert self._viewer_frame is not None
         shown = self._viewer_frame[1] if self._viewer_frame[0] is model else mujoco.MjData(model)
         mujoco.mj_copyData(shown, model, data)
-        self._viewer_frame = (model, shown, self._scene_store.model_edits(_VIEWER_ENV))
+        hidden = self._viewport.hidden_in_viewer(model, data)
+        edits = (self._scene_store.model_edits(_VIEWER_ENV), hidden.tobytes())
+        self._viewer_frame = (model, shown, edits)
         self._viewer_idle.clear()
-        self._viewer_wake.set()
+        if not len(hidden) or (edits == self._viewer_edits and self._viewer_loaded is not None and self._viewer_loaded[0] is model):
+            self._viewer_wake.set()
+            return
+        with grouped(model, hidden):
+            self._viewer_wake.set()
+            self._viewer_idle.wait(_VIEWER_COPY_TIMEOUT_S)
 
     def _draw_frames(self) -> None:
         """Viewer thread: show each handed-over frame, loading the model first when a recompile swapped it."""

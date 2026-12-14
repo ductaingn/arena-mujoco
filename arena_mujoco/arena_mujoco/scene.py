@@ -170,6 +170,7 @@ def _new_world_spec(capture_size: tuple[int, int], timestep: float) -> mujoco.Mj
     spec = mujoco.MjSpec()
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     spec.option.timestep = timestep
+    spec.nuser_body = 1
     spec.stat.extent = _RENDER_EXTENT_M
     spec.visual.map.znear = _RENDER_ZNEAR_M / _RENDER_EXTENT_M
     spec.visual.quality.numquads = _BOX_FACE_QUADS
@@ -196,6 +197,8 @@ def _new_world_spec(capture_size: tuple[int, int], timestep: float) -> mujoco.Mj
         spec.worldbody.add_light(name=f'light_{slot}', active=False, castshadow=False)
     return spec
 
+
+IN_WALL = [1.0]
 
 _LIBC = ctypes.CDLL('libc.so.6')
 
