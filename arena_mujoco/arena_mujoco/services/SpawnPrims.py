@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import mujoco
+import numpy as np
 from arena_mujoco_msgs.msg import Prim
 from arena_mujoco_msgs.srv import SpawnPrims
 
 from arena_mujoco import hooks
 from arena_mujoco.context import get_scene_store
-from arena_mujoco.mesh_mat import add_box_body, add_mesh_body, ensure_material, prepare_hulls
+from arena_mujoco.mesh_mat import add_box_body, add_mesh_body, collision_hulls, ensure_material, hull_bounds, prepare_hulls, set_box_inertial
 from arena_mujoco.scene import IN_WALL, RejectedBodies
 
 from .utils import Service
@@ -23,21 +24,31 @@ def _add_prim(env_id: int, prim: Prim) -> bool:
     quat = (pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z)
     scale = (prim.scale.x, prim.scale.y, prim.scale.z)
     velocity = (prim.velocity.x, prim.velocity.y, prim.velocity.z)
-    moving = None if prim.is_static else velocity
+    moving = None if prim.is_static or prim.dynamic else velocity
     mesh_path = prim.mesh_path.strip()
+    if prim.dynamic and prim.mass <= 0.0:
+        hooks.get_node().get_logger().error(f'prim {prim.name!r} not spawned: dynamic needs a mass above 0, got {prim.mass}')
+        return False
 
     def build(spec: mujoco.MjSpec) -> mujoco.MjsBody:
         if mesh_path:
             visuals = [(visual.name, visual.mesh_path) for visual in prim.visuals]
-            return add_mesh_body(spec, cache, prim.name, pos, quat, mesh_path, scale, visuals)
+            bounds = hull_bounds(collision_hulls(mesh_path), scale) if prim.dynamic else None
+            body = add_mesh_body(spec, cache, prim.name, pos, quat, mesh_path, scale, visuals)
+            if bounds is not None:
+                set_box_inertial(body, *bounds, prim.mass)
+            return body
         material = ensure_material(spec, cache, prim.material) if prim.material.name or prim.material.path else None
         body = add_box_body(spec, prim.name, pos, quat, scale, material)
         if prim.in_wall:
             body.userdata = IN_WALL
+        if prim.dynamic:
+            half = np.asarray(body.geoms[0].size)
+            set_box_inertial(body, -half, half, prim.mass)
         return body
 
     try:
-        store.add_body(env_id, build, moving, comb=prim.comb)
+        store.add_body(env_id, build, moving, comb=prim.comb, dynamic_name=prim.name if prim.dynamic else None)
     except Exception as exc:  # noqa: BLE001 - one unreadable asset must not fail the batch
         hooks.get_node().get_logger().warning(f'prim {prim.name!r} not spawned: {exc!r}')
         return False

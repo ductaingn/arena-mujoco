@@ -137,7 +137,9 @@ The `MujocoSimulator` side additionally generates a bridge URDF with `TopicBased
 
 `prim.visuals` carries the further mesh visuals of a model, each added the same way, visual geoms plus convex colliders. A visual named `glow_<material>` gets materials of its own per placement, named `<prim>:glow_<material>/<part>`, for its light to set the emission of.
 
-A nonzero `prim.velocity` makes the prim a moving body: a free joint with gravity compensation and 1000 kg, whose free-joint velocity the store sets to that world-frame velocity, without spin, before every physics step, so friction carries what stands on it.
+A non-static prim (`is_static` false) is a moving body: a free joint with gravity compensation and 1000 kg, whose free-joint velocity the store sets to that world-frame velocity, without spin, before every physics step, so friction carries what stands on it.
+
+`prim.dynamic` makes the prim a free rigid body of `prim.mass` kg (a mass of 0 or less is refused with an error), whatever `is_static` and `velocity` say. It has a free joint and no gravity compensation, so gravity, contacts and the carry move it, and it collides with static and other dynamic bodies through its box geom or its convex pieces, while the visual geoms stay non-colliding. Its inertia is an explicit solid box over the bounding box of the colliding geoms, centered on it, so the visual geoms weigh nothing. A recompile keeps its pose and velocity. The body frame is the frame `prim.pose` places, the box center of a box prim. Each env's dynamic poses go out on `/mujoco/object_poses` (`tf2_msgs/TFMessage`, reliable, depth 10, `object_poses.py`): one message per env and tick, `world` to the name the prim was spawned under, stamped with the sim time. A body is sent when it first appears, when it moved more than 0.1 mm or turned (quaternion dot below `1 - 1e-7`) and 0.03 s of sim time have passed since its last send, and at least once a second. An env without dynamic bodies publishes nothing.
 
 `MujocoSimulator.obstacle_spawn` and `obstacle_delete` send every obstacle of a call in one request: a service client keeps ten requests, so a burst of per-obstacle calls loses some and each lost one waits out its timeout. Per obstacle it takes the model's OBJ, else every mesh its SDF visuals point at (the asset database ships SDF plus DAE, with each glow material in a visual and DAE of its own), else the annotated bounding box as a box, and skips with a warning when the asset has none of them. `optim.obstacles:=bbox` prefers the bounding box.
 
@@ -223,7 +225,7 @@ A gripper closing on a world object carries it until the next open. The fingers 
 
 Before every `mj_step`, `_step_scene` puts each carried body at its pose in the hand frame. A jointless body (every world prim) is carried through `model.body_pos` and `body_quat` and counted as a model edit, a free-joint body through `qpos` with zero velocity. While carried, the body's geoms have contype and conaffinity 0 (body level too), so it neither collides with the robot nor pushes anything. A recompile mirrors the carried pose of jointless bodies into the spec, rebinds the carry to the new model and switches the collision off again.
 
-`DetachPrim` restores the collision bits and leaves each body where the hand left it, with no drop simulation. Carries are forgotten when the carried body or the robot is deleted, on `ResetWorld`, and when the hand body no longer exists after a recompile.
+`DetachPrim` restores the collision bits and leaves each body where the hand left it, with no drop simulation. A dynamic prim is a free-joint body like a moving one: it needs no velocity entry, and once released it falls from where the hand left it. Carries are forgotten when the carried body or the robot is deleted, on `ResetWorld`, and when the hand body no longer exists after a recompile.
 
 ---
 
