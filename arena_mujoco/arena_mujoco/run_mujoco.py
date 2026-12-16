@@ -19,6 +19,7 @@ from arena_rclpy_mixins.step_socket import OnExecutor, enabled, serve, socket_pa
 from rclpy.executors import ExternalShutdownException  # noqa: E402
 
 import arena_mujoco.control  # noqa: F401, E402 (registers pre_compile + post_spawn + pump hooks at import time)
+import arena_mujoco.object_poses  # noqa: F401, E402 (registers a pump hook at import time)
 import arena_mujoco.odom  # noqa: F401, E402 (registers post_spawn + pump hooks at import time)
 import arena_mujoco.sensors  # noqa: E402
 from arena_mujoco import context, hooks  # noqa: E402

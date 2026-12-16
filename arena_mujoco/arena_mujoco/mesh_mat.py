@@ -472,6 +472,24 @@ def add_box_body(
     return body
 
 
+def hull_bounds(hulls: Sequence[str], scale: tuple[float, float, float]) -> tuple[np.ndarray, np.ndarray]:
+    """Corners of the box around the convex pieces in hulls at scale, ValueError when there are none."""
+    points = [[float(value) for value in line.split()[1:4]] for file in hulls for line in Path(file).read_text().splitlines() if line.startswith('v ')]
+    if not points:
+        raise ValueError('no collision geometry')
+    scaled = np.asarray(points) * np.asarray(scale)
+    return scaled.min(axis=0), scaled.max(axis=0)
+
+
+def set_box_inertial(body: mujoco.MjsBody, low: np.ndarray, high: np.ndarray, mass: float) -> None:
+    """Give body mass kg spread as a solid box between the corners low and high, whatever its geoms weigh."""
+    side = np.maximum(high - low, _MIN_BOX_M)
+    body.explicitinertial = True
+    body.mass = mass
+    body.ipos = ((low + high) / 2.0).tolist()
+    body.inertia = (mass / 12.0 * (side[[1, 2, 0]] ** 2 + side[[2, 0, 1]] ** 2)).tolist()
+
+
 def add_plane_body(
     spec: mujoco.MjSpec,
     name: str,

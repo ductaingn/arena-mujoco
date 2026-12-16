@@ -335,3 +335,61 @@ def test_deleting_bodies_compiles_once_and_frees_their_assets(store: SceneStore,
     store.add_body(0, lambda spec: add_mesh_body(spec, cache, 'env_0/Obstacles/again', (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), path))
     store.recompile(0)
     assert store.get_model(0).nmesh == before.nmesh
+
+
+def test_a_dynamic_prim_falls_onto_a_static_one_and_its_pose_goes_out_while_it_moves_and_every_second_at_rest(store: SceneStore):
+    import rclpy
+    import rclpy.executors
+    from tf2_msgs.msg import TFMessage
+
+    from arena_mujoco import context, hooks, object_poses
+    from arena_mujoco.services.SpawnPrims import _add_prim
+
+    ros = rclpy.Context()
+    rclpy.init(context=ros)
+    node = rclpy.create_node('dynamic_prims', context=ros)
+    executor = rclpy.executors.SingleThreadedExecutor(context=ros)
+    executor.add_node(node)
+    hooks.set_node(node)
+    received: list[TFMessage] = []
+    subscription = node.create_subscription(TFMessage, object_poses.TOPIC, received.append, 10)
+
+    def pump() -> list[tuple[str, float]]:
+        received.clear()
+        object_poses._pump()
+        for _ in range(20):
+            executor.spin_once(timeout_sec=0.05)
+        return [(t.child_frame_id, round(t.transform.translation.z, 2)) for message in received for t in message.transforms]
+
+    try:
+        context.set_scene_store(store)
+        assert _add_prim(0, Prim(name='env_0/Obstacles/table', pose=Pose(position=Point(z=0.25)), scale=Scale(x=1.0, y=1.0, z=0.5)))
+        assert _add_prim(0, Prim(name='env_0/Obstacles/cube', pose=Pose(position=Point(z=1.0)), scale=Scale(x=0.1, y=0.1, z=0.1), dynamic=True, mass=0.5))
+        assert not _add_prim(0, Prim(name='env_0/Obstacles/weightless', pose=Pose(position=Point(x=3.0, z=1.0)), scale=Scale(x=0.1, y=0.1, z=0.1), dynamic=True))
+        store.recompile(0)
+        model = store.get_model(0)
+        cube = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, 'env_0_Obstacles_cube')
+        assert (model.body_mass[cube], model.body_gravcomp[cube]) == pytest.approx((0.5, 0.0))
+        assert store.dynamic_bodies(0) == {'env_0_Obstacles_cube': 'env_0/Obstacles/cube'}
+        mujoco.mj_forward(model, store.get_data(0))
+        object_poses._pump()
+        for _ in range(100):
+            if subscription.get_publisher_count():
+                break
+            executor.spin_once(timeout_sec=0.05)
+        for _ in range(20):
+            executor.spin_once(timeout_sec=0.05)
+        assert pump() == []
+        store.step(50)
+        assert [name for name, _ in pump()] == ['env_0/Obstacles/cube']
+        store.step(1000)
+        assert store.get_body_pose(0, 'env_0/Obstacles/cube')[0] == pytest.approx((0.0, 0.0, 0.55), abs=5e-3)
+        pump()
+        store.step(100)
+        assert pump() == []
+        store.step(500)
+        assert pump() == [('env_0/Obstacles/cube', 0.55)]
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        rclpy.shutdown(context=ros)

@@ -161,6 +161,7 @@ class _EnvScene:
         self._mocap_next: int = 0
         self.model_edits: int = 0
         self.velocities: dict[str, tuple[float, float, float]] = {}
+        self.dynamic: dict[str, str] = {}
         self.drive: tuple[np.ndarray, np.ndarray] = (np.zeros(0, dtype=int), np.zeros(0))
         self.carried: dict[str, _Carry] = {}
 
@@ -423,8 +424,9 @@ class SceneStore:
         body_builder: Callable[[mujoco.MjSpec], mujoco.MjsBody],
         velocity: tuple[float, float, float] | None = None,
         comb: bool = False,
+        dynamic_name: str | None = None,
     ) -> str:
-        """Append a body via body_builder(spec)->body, register its name, mark dirty, with velocity a heavy gravity-free body driven at that world-frame velocity, moving and comb bodies never colliding with each other."""
+        """Append a body via body_builder(spec)->body, register its name, mark dirty, with velocity a heavy gravity-free body driven at that world-frame velocity, moving and comb bodies never colliding with each other, with dynamic_name a free body that gravity and contacts move, reported under that name."""
         scene = self._require(env_id)
         body = body_builder(scene.spec)
         name = self._assign_name(scene, body)
@@ -440,6 +442,9 @@ class SceneStore:
             for geom in geoms:
                 geom.mass = MOVING_BODY_KG / len(geoms)
             scene.velocities[name] = velocity
+        if dynamic_name is not None:
+            body.add_freejoint().name = f'{name}_free'
+            scene.dynamic[name] = dynamic_name
         scene.pending.append((name, body))
         scene.dirty = True
         return name
@@ -542,6 +547,7 @@ class SceneStore:
             scene.spec.delete(body)
             scene.names.discard(name)
             scene.velocities.pop(name, None)
+            scene.dynamic.pop(name, None)
             scene.carried.pop(name, None)
         scene.pending.clear()
         scene.asset_cache.rollback(scene.spec)
@@ -732,6 +738,11 @@ class SceneStore:
         _release(scene, names)
         return names
 
+    def dynamic_bodies(self, env_id: int) -> dict[str, str]:
+        """Body id to the name it was spawned under of every dynamic body of env_id."""
+        scene = self._envs.get(env_id)
+        return {} if scene is None else dict(scene.dynamic)
+
     def env_ids(self) -> list[int]:
         """Ids of the envs that have a scene."""
         return list(self._envs)
@@ -920,6 +931,7 @@ class SceneStore:
             del scene.mocap_names[handle]
         scene.spec.delete(body)
         scene.velocities.pop(name, None)
+        scene.dynamic.pop(name, None)
         scene.carried.pop(name, None)
         return True
 

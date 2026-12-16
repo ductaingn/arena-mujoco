@@ -15,3 +15,5 @@ bool is_static true
 bool comb
 # a door leaf or cabin panel, hidden like a wall by a viewport cutaway
 bool in_wall
+bool dynamic   # free rigid body physics moves, poses on /mujoco/object_poses
+float64 mass   # kg of a dynamic prim
